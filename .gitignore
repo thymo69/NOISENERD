@@ -1,0 +1,10 @@
+/target
+# 90 MB: make it with tools/export_htdemucs.py (see README)
+/models/htdemucs.onnx
+# Local builds, captures, copy parts and screenshots: never upload
+# (tmp holds private recordings; screenshots can show your desktop)
+/bin
+/tmp
+/_parts
+/release
+/screenshot*
