@@ -130,6 +130,9 @@ struct DrumView {
     length: usize,
     /// Write MIDI on a straight grid (no swing).
     midi_straight: bool,
+    /// Mono melody CV track: keep the lowest note where notes overlap
+    /// (default: the highest).
+    cv_low: bool,
 }
 
 impl DrumView {
@@ -647,7 +650,7 @@ impl App {
                 ui.label(RichText::new("NERDSEQ PROJECT (.NRD)").monospace().color(ACCENT));
                 let tname = match &self.nrd_template {
                     Some((path, _)) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    None => "built-in (T1 Trigger16 NSA1, T2 CV/Gate, T3 MIDI)".into(),
+                    None => "built-in (T1 Trigger16 NSA1, T2 CV/Gate, T3 MIDI, T4 CV/Gate melody)".into(),
                 };
                 ui.horizontal(|ui| {
                     ui.label(format!("Template: {tname}"));
@@ -668,6 +671,13 @@ impl App {
                         self.nrd_template = None;
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Melody CV/Gate (one note at a time):");
+                    ui.selectable_value(&mut view.cv_low, false, "High note");
+                    ui.selectable_value(&mut view.cv_low, true, "Low note");
+                })
+                .response
+                .on_hover_text("Which note the CV/Gate melody track plays where notes overlap.");
                 let mut song: Option<export::Song> = None;
                 let bpm_f = a.tempo.as_ref().map(|t| t.bpm).unwrap_or(120.0);
                 ui.horizontal(|ui| {
@@ -678,6 +688,7 @@ impl App {
                             melody: vec![melody_pattern.clone()],
                             bpm: bpm_f,
                             groove: groove.clone(),
+                            melody_cv_high: !view.cv_low,
                         });
                     }
                     if ui
@@ -692,6 +703,7 @@ impl App {
                             melody: (0..rows).map(|i| melody_grid.bar_range(i * bars, bars)).collect(),
                             bpm: bpm_f,
                             groove: groove.clone(),
+                            melody_cv_high: !view.cv_low,
                         });
                     }
                 });
@@ -717,7 +729,7 @@ impl App {
                         Err(e) => self.status = format!("Error: {e:#}"),
                     }
                 }
-                ui.label(RichText::new("Drums: trigger lanes 1-4 (kick, snare, closed hat, open hat). Bass: note, gate in the trigger column, velocity in the MOD column. Melody: MIDI track, notes and velocities in columns 1-4. BPM is rounded to a whole number.").weak());
+                ui.label(RichText::new("Drums: trigger lanes 1-4 (kick, snare, closed hat, open hat). Bass: note, gate in the trigger column, velocity in the MOD column. Melody: MIDI track, notes and velocities in columns 1-4, and one note at a time on the next CV/Gate track (track 4 in the built-in template), written like the bass. BPM is rounded to a whole number.").weak());
             });
         });
     }

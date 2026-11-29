@@ -238,6 +238,7 @@ fn full(path: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
         melody: (0..rows).map(|i| mel_grid.bar_range(i * 2, 2)).collect(),
         bpm: t.bpm,
         groove,
+        melody_cv_high: true,
     };
     let (proj, report) = export::build(&export::default_template(), &song)?;
     let nrd = out.join(export::file_name(&stem, t.bpm));

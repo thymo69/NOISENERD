@@ -159,6 +159,7 @@ fn export_song_to_tracks() {
         melody: Vec::new(),
         bpm: 109.7,
         groove: vec![7, 5],
+        melody_cv_high: true,
     };
     let (p, report) = export::build(&export::default_template(), &song).unwrap();
     assert_eq!(report.drum_track, Some(0));

@@ -103,6 +103,7 @@ fn melody_and_chords_on_the_grid() {
         melody: vec![p.clone()],
         bpm: t.bpm,
         groove: vec![6],
+        melody_cv_high: true,
     };
     let (proj, report) = export::build(&export::default_template(), &song).unwrap();
     assert_eq!(report.melody_track, Some(2));
@@ -122,6 +123,28 @@ fn melody_and_chords_on_the_grid() {
     // Program change, FX, patch and table are empty; groove on every row.
     assert!(r[0][8..20].iter().all(|&b| b == nrd::EMPTY));
     assert_eq!(r[5][20], 6);
+
+    // Mono melody on the next CV/Gate track (track 4): note, gate, MOD.
+    assert_eq!(report.melody_cv_track, Some(3));
+    let cv = |high: bool| {
+        let (proj, _) = export::build(&export::default_template(), &Song { melody_cv_high: high, ..song.clone() }).unwrap();
+        let proj = Project::parse(&proj.to_bytes()).unwrap();
+        let i = proj.song[0][3] as usize;
+        assert_eq!(proj.pattern_nsa(i), track_type::CV_GATE);
+        *proj.patterns[i].rows.clone().unwrap()
+    };
+    for (high, note) in [(true, 60), (false, 48)] {
+        let r = cv(high);
+        assert_eq!(r[0][0], note, "high {high}");
+        assert_eq!(r[0][3], export::GATE_RETRIGGER, "gate on row 00");
+        let m = r[0][4] as u16 | (r[0][5] as u16) << 8;
+        assert!((0x020..=0xFE0).contains(&m), "MOD {m:03X}");
+        for (i, row) in r.iter().enumerate().take(p.steps()) {
+            if row[0] != nrd::EMPTY && row[0] != nrd::NOTE_OFF {
+                assert!(row[3] != nrd::EMPTY && row[4] != nrd::EMPTY, "row {i}: note without gate or MOD");
+            }
+        }
+    }
 }
 
 /// A lead that bends up 60 cents in the middle of a long note: the bend

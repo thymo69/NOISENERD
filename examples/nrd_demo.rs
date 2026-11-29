@@ -22,6 +22,7 @@ fn main() -> anyhow::Result<()> {
         melody: (0..rows).map(|i| mel.bar_range(i * 2, 2)).collect(),
         bpm: t.bpm,
         groove,
+        melody_cv_high: true,
     };
     let (p, report) = export::build(&export::default_template(), &song)?;
     std::fs::write("demo/NNDEMO.NRD", p.to_bytes())?;

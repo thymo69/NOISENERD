@@ -3,6 +3,8 @@
 //! Tracks are found by type in the template: drums go to the first
 //! Trigger16 track, bass to the first Internal CV/Gate track on the modular
 //! outputs, and melody (with chords, up to 4 notes) to the first MIDI track.
+//! The melody also goes, as one note at a time, to the next CV/Gate track
+//! on the modular outputs (if the template has one).
 
 use std::collections::HashMap;
 
@@ -46,6 +48,7 @@ pub fn default_template() -> Project {
 }
 
 /// The song to write: one drum, bass and melody pattern per song row.
+#[derive(Clone)]
 pub struct Song {
     pub drums: Vec<DrumPattern>,
     pub bass: Vec<BassPattern>,
@@ -53,6 +56,9 @@ pub struct Song {
     pub bpm: f32,
     /// Groove values, repeated down the groove column (for example [7, 5]).
     pub groove: Vec<u8>,
+    /// Mono melody on CV/Gate: true keeps the highest note when notes
+    /// overlap, false the lowest.
+    pub melody_cv_high: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,6 +66,7 @@ pub struct Report {
     pub drum_track: Option<usize>,
     pub bass_track: Option<usize>,
     pub melody_track: Option<usize>,
+    pub melody_cv_track: Option<usize>,
     pub patterns: usize,
     pub song_rows: usize,
     pub bpm: u16,
@@ -69,10 +76,11 @@ impl Report {
     pub fn summary(&self) -> String {
         let t = |o: Option<usize>| o.map_or("-".into(), |t| format!("track {}", t + 1));
         format!(
-            "drums on {} (Trigger16), bass on {} (CV/Gate), melody on {} (MIDI), {} patterns, {} song rows, {} BPM",
+            "drums on {} (Trigger16), bass on {} (CV/Gate), melody on {} (MIDI) and {} (CV/Gate), {} patterns, {} song rows, {} BPM",
             t(self.drum_track),
             t(self.bass_track),
             t(self.melody_track),
+            t(self.melody_cv_track),
             self.patterns,
             self.song_rows,
             self.bpm
@@ -197,6 +205,36 @@ pub fn melody_rows(p: &MelodyPattern, groove: &[u8], pitch_bend: bool) -> Rows {
     rows
 }
 
+/// The melody one note at a time, as a bass pattern, so that it is written
+/// like the bass (note, gate, velocity in MOD). Where notes overlap, the
+/// highest (`high`) or lowest sounding note plays; when it ends, a note that
+/// still plays takes over.
+pub fn melody_mono(p: &MelodyPattern, high: bool) -> BassPattern {
+    let mut voice: [Option<(u8, u8, usize)>; VOICES] = [None; VOICES]; // midi, velocity, start row
+    let mut prev: Option<(usize, usize)> = None; // voice, start row
+    let mut cells = Vec::with_capacity(p.rows.len());
+    for (i, row) in p.rows.iter().enumerate() {
+        for v in 0..VOICES {
+            match row[v] {
+                MelodyCell::Note { midi, velocity } => voice[v] = Some((midi, velocity, i)),
+                MelodyCell::Hold => {}
+                MelodyCell::Off | MelodyCell::Empty => voice[v] = None,
+            }
+        }
+        let pick = (0..VOICES)
+            .filter_map(|v| voice[v].map(|(m, vel, s)| (m, vel, s, v)))
+            .max_by_key(|&(m, _, s, v)| (if high { m as i16 } else { -(m as i16) }, s, std::cmp::Reverse(v)));
+        cells.push(match (pick, prev) {
+            (Some((_, _, s, v)), Some(pv)) if pv == (v, s) => BassCell::Hold,
+            (Some((midi, velocity, _, _)), _) => BassCell::Note { midi, velocity, slide: false, ticks: None },
+            (None, Some(_)) => BassCell::Off,
+            (None, None) => BassCell::Empty,
+        });
+        prev = pick.map(|(_, _, s, v)| (v, s));
+    }
+    BassPattern { cells }
+}
+
 /// MIDI track FX command: Pitchbend (0000-3FFF, 2000 = centre).
 pub const FX_PITCHBEND: u8 = 0x00;
 /// Pitch bend range of the synth, in cents (±2 semitones).
@@ -223,6 +261,9 @@ pub fn build(template: &Project, song: &Song) -> Result<(Project, Report)> {
     let bass_track = (0..nrd::TRACKS)
         .find(|&t| p.track_type[t] == track_type::CV_GATE && p.track_assignment[t] == 0);
     let melody_track = p.track_of_type(track_type::MIDI);
+    let melody_cv_track = bass_track.and_then(|b| {
+        (b + 1..nrd::TRACKS).find(|&t| p.track_type[t] == track_type::CV_GATE && p.track_assignment[t] == 0)
+    });
     if drum_track.is_none() && !song.drums.is_empty() {
         bail!("the template has no Trigger16 track for the drums");
     }
@@ -241,7 +282,7 @@ pub fn build(template: &Project, song: &Song) -> Result<(Project, Report)> {
 
     let mut used: HashMap<(u8, Rows, u8), usize> = HashMap::new();
     let mut next = 0usize;
-    let mut counts = [0usize; 3];
+    let mut counts = [0usize; 4];
     let mut add = |p: &mut Project, ty: u8, rows: Rows, len: usize, kind: usize| -> Result<u8> {
         let len = len.clamp(1, ROWS) as u8;
         if let Some(&i) = used.get(&(ty, rows, len)) {
@@ -252,7 +293,7 @@ pub fn build(template: &Project, song: &Song) -> Result<(Project, Report)> {
         }
         let i = next;
         next += 1;
-        let label = ["DRUM", "BASS", "MELO"][kind];
+        let label = ["DRUM", "BASS", "MELO", "MECV"][kind];
         p.patterns[i] = nrd::Pattern {
             name: nrd::pattern_name(&format!("{label}{:02X}", counts[kind])),
             length: len,
@@ -280,10 +321,17 @@ pub fn build(template: &Project, song: &Song) -> Result<(Project, Report)> {
             let i = add(&mut p, track_type::MIDI, melody_rows(m, &song.groove, pitch_bend), m.steps(), 2)?;
             p.song[r][t] = i;
         }
+        if let (Some(t), Some(m)) = (melody_cv_track, song.melody.get(r))
+            && has_melody
+        {
+            let mono = melody_mono(m, song.melody_cv_high);
+            let i = add(&mut p, track_type::CV_GATE, bass_rows(&mono, &song.groove), m.steps(), 3)?;
+            p.song[r][t] = i;
+        }
     }
     let bpm = song.bpm.round().clamp(20.0, 500.0) as u16;
     p.set_bpm(bpm);
-    Ok((p, Report { drum_track, bass_track, melody_track, patterns: next, song_rows: rows, bpm }))
+    Ok((p, Report { drum_track, bass_track, melody_track, melody_cv_track, patterns: next, song_rows: rows, bpm }))
 }
 
 /// A NerdSEQ file name (8.3) made from the song name and the tempo:
