@@ -1,4 +1,4 @@
-//! Standard MIDI File (type 0) writer for drum, bass and melody patterns.
+//! Standard MIDI File (type 0) writer for drum, bass, melody and vocal patterns.
 
 use crate::analysis::bass::BassPattern;
 use crate::analysis::drums::{DrumPattern, LANES};
@@ -9,6 +9,7 @@ const DRUM_TICKS: u32 = 60; // a 32nd note
 const DRUM_CHANNEL: u8 = 9; // MIDI channel 10
 const BASS_CHANNEL: u8 = 0; // MIDI channel 1
 const MELODY_CHANNEL: u8 = 1; // MIDI channel 2
+const VOCAL_CHANNEL: u8 = 2; // MIDI channel 3
 const STRAIGHT: [f32; 4] = [0.0, 0.25, 0.5, 0.75];
 
 fn vlq(mut v: u32, out: &mut Vec<u8>) {
@@ -116,6 +117,15 @@ pub fn bass_to_smf(pattern: &BassPattern, bpm: f32, positions: &[f32; 4], name: 
 
 /// Write a melody pattern (all voices) as a MIDI file on channel 2.
 pub fn melody_to_smf(pattern: &MelodyPattern, bpm: f32, positions: &[f32; 4], name: &str) -> Vec<u8> {
+    pattern_to_smf(pattern, MELODY_CHANNEL, bpm, positions, name)
+}
+
+/// Write the vocal line as a MIDI file on channel 3.
+pub fn vocal_to_smf(pattern: &MelodyPattern, bpm: f32, positions: &[f32; 4], name: &str) -> Vec<u8> {
+    pattern_to_smf(pattern, VOCAL_CHANNEL, bpm, positions, name)
+}
+
+fn pattern_to_smf(pattern: &MelodyPattern, channel: u8, bpm: f32, positions: &[f32; 4], name: &str) -> Vec<u8> {
     let notes: Vec<MidiNote> = pattern
         .notes()
         .iter()
@@ -126,5 +136,5 @@ pub fn melody_to_smf(pattern: &MelodyPattern, bpm: f32, positions: &[f32; 4], na
             velocity: n.velocity,
         })
         .collect();
-    notes_to_smf(&notes, MELODY_CHANNEL, bpm, step_tick(pattern.steps(), &STRAIGHT), name)
+    notes_to_smf(&notes, channel, bpm, step_tick(pattern.steps(), &STRAIGHT), name)
 }

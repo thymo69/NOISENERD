@@ -132,6 +132,7 @@ fn main() -> anyhow::Result<()> {
             bpm: t.bpm,
             groove,
             melody_cv_high: true,
+            vocal: vec![],
         };
         let (p, report) = export::build(&export::default_template(), &song)?;
         std::fs::write(format!("demo/NNMEL{n}.NRD"), p.to_bytes())?;

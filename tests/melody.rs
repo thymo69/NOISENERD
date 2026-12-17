@@ -104,6 +104,7 @@ fn melody_and_chords_on_the_grid() {
         bpm: t.bpm,
         groove: vec![6],
         melody_cv_high: true,
+        vocal: vec![],
     };
     let (proj, report) = export::build(&export::default_template(), &song).unwrap();
     assert_eq!(report.melody_track, Some(2));
@@ -207,4 +208,30 @@ fn pitch_bend_on_a_lead_note() {
     // Without bends in the song, FX1 stays empty.
     let r = export::melody_rows(&p, &[6], false);
     assert!((0..16).all(|i| r[i][9] == nrd::EMPTY));
+}
+
+/// The vocal line is one note at a time (the louder note wins where notes
+/// overlap), and goes to the second MIDI track (track 7) in the project.
+#[test]
+fn vocal_lead_and_track() {
+    use noisenerd::analysis::{Melody, MelodyNote};
+    let n = |start: f32, end: f32, midi: u8, velocity: u8| MelodyNote { start, end, midi, velocity };
+    let m = Melody { notes: vec![n(0.0, 1.0, 60, 100), n(0.5, 1.5, 64, 120), n(0.6, 0.9, 67, 50), n(2.0, 2.5, 62, 90)], ..Default::default() };
+    let lead = m.lead();
+    assert_eq!(lead.notes, vec![n(0.0, 0.5, 60, 100), n(0.5, 1.5, 64, 120), n(2.0, 2.5, 62, 90)]);
+
+    let mut vocal = melody::MelodyPattern::empty(16);
+    vocal.rows[0][0] = MelodyCell::Note { midi: 64, velocity: 100 };
+    vocal.rows[4][0] = MelodyCell::Off;
+    let song = Song { vocal: vec![vocal], bpm: 120.0, groove: vec![6], ..Default::default() };
+    let (proj, report) = export::build(&export::default_template(), &song).unwrap();
+    assert_eq!(report.vocal_track, Some(6));
+    let proj = Project::parse(&proj.to_bytes()).unwrap();
+    let i = proj.song[0][6] as usize;
+    assert_eq!(proj.pattern_nsa(i), track_type::MIDI);
+    let r = proj.patterns[i].rows.as_ref().unwrap();
+    assert_eq!((r[0][0], r[0][1], r[4][0]), (52, 100, nrd::NOTE_OFF));
+    // No vocal: no vocal track.
+    let (_, report) = export::build(&export::default_template(), &Song { bpm: 120.0, ..Default::default() }).unwrap();
+    assert_eq!(report.vocal_track, None);
 }

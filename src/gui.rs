@@ -27,6 +27,7 @@ const LANE_COLORS: [Color32; LANE_COUNT] = [
 ];
 const BASS: Color32 = Color32::from_rgb(0xD8, 0xE0, 0x5A);
 const MELODY: Color32 = Color32::from_rgb(0xF0, 0x8C, 0xC8);
+const VOCAL: Color32 = Color32::from_rgb(0xFF, 0xD2, 0x5A);
 const LIVE_SECONDS: f32 = 6.0;
 const PEAK_COLUMNS: usize = 4096;
 
@@ -65,6 +66,8 @@ struct JobResult {
     bass: BassLine,
     key: Option<KeyEstimate>,
     melody: Melody,
+    /// The sung line from the vocals stem (empty without isolation).
+    vocal: Melody,
     /// Why separation did not run, if it was asked for.
     note: Option<String>,
 }
@@ -83,6 +86,7 @@ struct Loaded {
     bass: BassLine,
     key: Option<KeyEstimate>,
     melody: Melody,
+    vocal: Melody,
     /// Show the drum-stem analysis (true) or the full mix (false).
     use_stem: bool,
 }
@@ -161,6 +165,7 @@ impl App {
                     bass: BassLine::default(),
                     key: None,
                     melody: Melody::default(),
+                    vocal: Melody::default(),
                     note: None,
                 };
                 if let Some(path) = model {
@@ -200,6 +205,12 @@ impl App {
                     Ok(m) => out.melody = m.without_bass(&out.bass),
                     Err(e) => out.note = Some(format!("Melody skipped: {e:#}")),
                 }
+                if let Some(s) = &out.stems {
+                    match melody::transcribe_vocals(s, name) {
+                        Ok(v) => out.vocal = v,
+                        Err(e) => out.note = Some(format!("Vocal skipped: {e:#}")),
+                    }
+                }
                 out
             });
             let _ = tx.send(result);
@@ -236,6 +247,7 @@ impl App {
                         bass: r.bass,
                         key: r.key,
                         melody: r.melody,
+                        vocal: r.vocal,
                         use_stem,
                     });
                 }
@@ -482,11 +494,13 @@ impl App {
         let Some(loaded) = &mut self.loaded else { return };
         let bass_line = loaded.bass.clone();
         let melody_line = loaded.melody.clone();
+        let vocal_line = loaded.vocal.clone();
+        let isolated = loaded.stems.is_some();
         let loaded_name = loaded.clip.name.clone();
         let a = loaded.analysis_mut();
         let view = &mut self.drums;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("DRUMS + BASS + MELODY").monospace().color(ACCENT));
+            ui.label(RichText::new("DRUMS + BASS + MELODY + VOCAL").monospace().color(ACCENT));
             if a.drums.is_none() {
                 ui.label("No drum pattern: the tempo was not found.");
             }
@@ -547,6 +561,13 @@ impl App {
         } else {
             melody_grid.typical_loop(bars)
         };
+        let vocal_grid = a.tempo.as_ref().map(|t| vocal_line.to_grid(t, d)).unwrap_or_default();
+        let vocal_pattern = if view.single_bars {
+            vocal_grid.bar_range(view.start_bar, bars)
+        } else {
+            vocal_grid.typical_loop(bars)
+        };
+        let has_vocal = !vocal_grid.notes.is_empty();
 
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
@@ -554,7 +575,11 @@ impl App {
             ui.add_space(6.0);
             draw_bass(ui, &bass_pattern);
             ui.add_space(6.0);
-            draw_melody(ui, &melody_pattern);
+            draw_melody(ui, &melody_pattern, VOICES, "MEL", MELODY);
+            if has_vocal {
+                ui.add_space(6.0);
+                draw_melody(ui, &vocal_pattern, 1, "VOX", VOCAL);
+            }
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new("HOW TO READ").monospace().color(ACCENT));
@@ -570,6 +595,7 @@ impl App {
                     export::GHOST_VELOCITY
                 ));
                 ui.label("Melody: up to 4 notes at once (the 4 note columns of a MIDI track). Column 1 gets the highest note.");
+                ui.label("Vocal: the sung line, one note at a time (VOX), from the isolated vocals.");
                 ui.label("PB: pitch bend in cents where one note plays alone (PBND in FX1 in the .NRD, range ±2 semitones).");
                 ui.label(RichText::new("A hat on the same step as a snare can merge into the snare.").weak());
                 ui.add_space(6.0);
@@ -587,6 +613,11 @@ impl App {
                     })
                     .weak(),
                 );
+                if !isolated {
+                    ui.label(RichText::new("Vocal needs Isolate parts (Demucs).").weak());
+                } else if !has_vocal {
+                    ui.label(RichText::new("No sung notes found in the vocals.").weak());
+                }
                 if bass_line.tuning.abs() >= 0.1 {
                     ui.label(
                         RichText::new(format!("Tuning: {:+.0} cents from A440.", bass_line.tuning * 100.0)).weak(),
@@ -601,6 +632,7 @@ impl App {
                     Drums(DrumPattern),
                     Bass(BassPattern),
                     Melody(MelodyPattern),
+                    Vocal(MelodyPattern),
                 }
                 let mut save: Option<(Save, &str)> = None;
                 ui.horizontal(|ui| {
@@ -630,6 +662,17 @@ impl App {
                         save = Some((Save::Melody(melody_grid.bar_range(0, melody_grid.bars)), "noisenerd-melody-song.mid"));
                     }
                 });
+                if has_vocal {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Vocal ").color(VOCAL));
+                        if ui.button("This pattern…").clicked() {
+                            save = Some((Save::Vocal(vocal_pattern.clone()), "noisenerd-vocal-loop.mid"));
+                        }
+                        if ui.button("Whole song…").clicked() {
+                            save = Some((Save::Vocal(vocal_grid.bar_range(0, vocal_grid.bars)), "noisenerd-vocal-song.mid"));
+                        }
+                    });
+                }
                 if let Some((p, name)) = save
                     && let Some(path) = rfd::FileDialog::new().add_filter("MIDI", &["mid"]).set_file_name(name).save_file()
                 {
@@ -637,6 +680,7 @@ impl App {
                         Save::Drums(p) => midi::drums_to_smf(&p, bpm, &positions, "NoiseNerd drums"),
                         Save::Bass(p) => midi::bass_to_smf(&p, bpm, &positions, "NoiseNerd bass"),
                         Save::Melody(p) => midi::melody_to_smf(&p, bpm, &positions, "NoiseNerd melody"),
+                        Save::Vocal(p) => midi::vocal_to_smf(&p, bpm, &positions, "NoiseNerd vocal"),
                     };
                     self.status = match std::fs::write(&path, bytes) {
                         Ok(()) => format!("Saved {}", path.display()),
@@ -644,13 +688,13 @@ impl App {
                     };
                 }
                 ui.label(RichText::new("Drums: channel 10, GM notes kick 36, snare 38, closed hat 42, open hat 46.").weak());
-                ui.label(RichText::new("Bass: channel 1. Melody: channel 2.").weak());
+                ui.label(RichText::new("Bass: channel 1. Melody: channel 2. Vocal: channel 3.").weak());
 
                 ui.add_space(10.0);
                 ui.label(RichText::new("NERDSEQ PROJECT (.NRD)").monospace().color(ACCENT));
                 let tname = match &self.nrd_template {
                     Some((path, _)) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    None => "built-in (T1 Trigger16 NSA1, T2 CV/Gate, T3 MIDI, T4 CV/Gate melody)".into(),
+                    None => "built-in (T1 Trigger16 NSA1, T2 CV/Gate, T3 MIDI, T4 CV/Gate melody, T7 MIDI vocal)".into(),
                 };
                 ui.horizontal(|ui| {
                     ui.label(format!("Template: {tname}"));
@@ -681,11 +725,12 @@ impl App {
                 let mut song: Option<export::Song> = None;
                 let bpm_f = a.tempo.as_ref().map(|t| t.bpm).unwrap_or(120.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Save this pattern…").on_hover_text("One drum, bass and melody pattern on song row 00").clicked() {
+                    if ui.button("Save this pattern…").on_hover_text("One drum, bass, melody and vocal pattern on song row 00").clicked() {
                         song = Some(export::Song {
                             drums: vec![pattern.clone()],
                             bass: vec![bass_pattern.clone()],
                             melody: vec![melody_pattern.clone()],
+                            vocal: vec![vocal_pattern.clone()],
                             bpm: bpm_f,
                             groove: groove.clone(),
                             melody_cv_high: !view.cv_low,
@@ -701,6 +746,7 @@ impl App {
                             drums: (0..rows).map(|i| d.bar_range(i * bars, bars)).collect(),
                             bass: (0..rows).map(|i| bass_grid.bar_range(i * bars, bars)).collect(),
                             melody: (0..rows).map(|i| melody_grid.bar_range(i * bars, bars)).collect(),
+                            vocal: (0..rows).map(|i| vocal_grid.bar_range(i * bars, bars)).collect(),
                             bpm: bpm_f,
                             groove: groove.clone(),
                             melody_cv_high: !view.cv_low,
@@ -729,7 +775,7 @@ impl App {
                         Err(e) => self.status = format!("Error: {e:#}"),
                     }
                 }
-                ui.label(RichText::new("Drums: trigger lanes 1-4 (kick, snare, closed hat, open hat). Bass: note, gate in the trigger column, velocity in the MOD column. Melody: MIDI track, notes and velocities in columns 1-4, and one note at a time on the next CV/Gate track (track 4 in the built-in template), written like the bass. BPM is rounded to a whole number.").weak());
+                ui.label(RichText::new("Drums: trigger lanes 1-4 (kick, snare, closed hat, open hat). Bass: note, gate in the trigger column, velocity in the MOD column. Melody: MIDI track, notes and velocities in columns 1-4, and one note at a time on the next CV/Gate track (track 4 in the built-in template), written like the bass. Vocal: the next MIDI track after the melody (track 7 in the built-in template), note column 1. BPM is rounded to a whole number.").weak());
             });
         });
     }
@@ -873,31 +919,26 @@ fn draw_bass(ui: &mut egui::Ui, p: &BassPattern) {
     }
 }
 
-/// Melody voices: note and velocity for each of the 4 note columns.
-fn draw_melody(ui: &mut egui::Ui, p: &MelodyPattern) {
+/// Melody voices: note and velocity for the first `voices` note columns.
+fn draw_melody(ui: &mut egui::Ui, p: &MelodyPattern, voices: usize, label: &str, color: Color32) {
     let font = FontId::monospace(13.0);
     let row_h = 18.0;
     let note_w = 40.0;
     let vel_w = 26.0;
     let col_w = note_w + vel_w;
     let pb_w = 40.0;
-    let pb_x = col_w * VOICES as f32 + pb_w * 0.5;
-    let size = Vec2::new(col_w * VOICES as f32 + pb_w, row_h * (p.steps() + 1) as f32);
+    let pb_x = col_w * voices as f32 + pb_w * 0.5;
+    let size = Vec2::new(col_w * voices as f32 + pb_w, row_h * (p.steps() + 1) as f32);
     let (resp, painter) = ui.allocate_painter(size, Sense::hover());
     let r = resp.rect;
     painter.rect_filled(r, 4.0, Color32::from_gray(16));
     let dim = Color32::from_gray(70);
-    for v in 0..VOICES {
+    for v in 0..voices {
         let x = r.left() + col_w * v as f32;
-        painter.text(
-            Pos2::new(x + col_w * 0.5, r.top() + row_h * 0.5),
-            Align2::CENTER_CENTER,
-            format!("MEL{}", v + 1),
-            font.clone(),
-            MELODY,
-        );
+        let name = if voices == 1 { label.to_string() } else { format!("{label}{}", v + 1) };
+        painter.text(Pos2::new(x + col_w * 0.5, r.top() + row_h * 0.5), Align2::CENTER_CENTER, name, font.clone(), color);
     }
-    painter.text(Pos2::new(r.left() + pb_x, r.top() + row_h * 0.5), Align2::CENTER_CENTER, "PB", font.clone(), MELODY);
+    painter.text(Pos2::new(r.left() + pb_x, r.top() + row_h * 0.5), Align2::CENTER_CENTER, "PB", font.clone(), color);
     for (row, cells) in p.rows.iter().enumerate() {
         let y = r.top() + row_h * (row + 1) as f32;
         let (pb, pb_color) = match p.bend.get(row).copied().flatten() {
@@ -912,25 +953,25 @@ fn draw_melody(ui: &mut egui::Ui, p: &MelodyPattern) {
         }
         let mid_y = y + row_h * 0.5;
         painter.text(Pos2::new(r.left() + pb_x, mid_y), Align2::CENTER_CENTER, pb, font.clone(), pb_color);
-        for (v, cell) in cells.iter().enumerate() {
+        for (v, cell) in cells.iter().enumerate().take(voices) {
             let x = r.left() + col_w * v as f32;
             let nx = x + note_w * 0.5;
             let vx = x + note_w + vel_w * 0.5;
             match *cell {
                 MelodyCell::Note { midi, velocity } => {
                     let bar = Rect::from_min_size(Pos2::new(x + 3.0, y + 2.0), Vec2::new(note_w - 6.0, row_h - 2.0));
-                    painter.rect_filled(bar, 2.0, MELODY.gamma_multiply(0.25));
+                    painter.rect_filled(bar, 2.0, color.gamma_multiply(0.25));
                     painter.text(Pos2::new(nx, mid_y), Align2::CENTER_CENTER, note_name(midi), font.clone(), Color32::WHITE);
                     painter.text(Pos2::new(vx, mid_y), Align2::CENTER_CENTER, format!("{velocity:02X}"), font.clone(), Color32::WHITE);
                 }
                 MelodyCell::Hold => {
                     painter.line_segment(
                         [Pos2::new(nx, y), Pos2::new(nx, y + row_h)],
-                        Stroke::new(3.0, MELODY.gamma_multiply(0.45)),
+                        Stroke::new(3.0, color.gamma_multiply(0.45)),
                     );
                 }
                 MelodyCell::Off => {
-                    painter.text(Pos2::new(nx, mid_y), Align2::CENTER_CENTER, "[ ]", font.clone(), MELODY);
+                    painter.text(Pos2::new(nx, mid_y), Align2::CENTER_CENTER, "[ ]", font.clone(), color);
                 }
                 MelodyCell::Empty => {
                     painter.text(Pos2::new(nx, mid_y), Align2::CENTER_CENTER, "---", font.clone(), dim);

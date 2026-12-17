@@ -4,7 +4,8 @@
 //! Trigger16 track, bass to the first Internal CV/Gate track on the modular
 //! outputs, and melody (with chords, up to 4 notes) to the first MIDI track.
 //! The melody also goes, as one note at a time, to the next CV/Gate track
-//! on the modular outputs (if the template has one).
+//! on the modular outputs (if the template has one). The vocal line goes
+//! to the next MIDI track after the melody (track 7 in the built-in template).
 
 use std::collections::HashMap;
 
@@ -48,11 +49,13 @@ pub fn default_template() -> Project {
 }
 
 /// The song to write: one drum, bass and melody pattern per song row.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Song {
     pub drums: Vec<DrumPattern>,
     pub bass: Vec<BassPattern>,
     pub melody: Vec<MelodyPattern>,
+    /// The sung line, one note at a time (empty: no vocal track).
+    pub vocal: Vec<MelodyPattern>,
     pub bpm: f32,
     /// Groove values, repeated down the groove column (for example [7, 5]).
     pub groove: Vec<u8>,
@@ -67,6 +70,7 @@ pub struct Report {
     pub bass_track: Option<usize>,
     pub melody_track: Option<usize>,
     pub melody_cv_track: Option<usize>,
+    pub vocal_track: Option<usize>,
     pub patterns: usize,
     pub song_rows: usize,
     pub bpm: u16,
@@ -76,11 +80,12 @@ impl Report {
     pub fn summary(&self) -> String {
         let t = |o: Option<usize>| o.map_or("-".into(), |t| format!("track {}", t + 1));
         format!(
-            "drums on {} (Trigger16), bass on {} (CV/Gate), melody on {} (MIDI) and {} (CV/Gate), {} patterns, {} song rows, {} BPM",
+            "drums on {} (Trigger16), bass on {} (CV/Gate), melody on {} (MIDI) and {} (CV/Gate), vocal on {} (MIDI), {} patterns, {} song rows, {} BPM",
             t(self.drum_track),
             t(self.bass_track),
             t(self.melody_track),
             t(self.melody_cv_track),
+            t(self.vocal_track),
             self.patterns,
             self.song_rows,
             self.bpm
@@ -264,6 +269,7 @@ pub fn build(template: &Project, song: &Song) -> Result<(Project, Report)> {
     let melody_cv_track = bass_track.and_then(|b| {
         (b + 1..nrd::TRACKS).find(|&t| p.track_type[t] == track_type::CV_GATE && p.track_assignment[t] == 0)
     });
+    let vocal_track = melody_track.and_then(|m| (m + 1..nrd::TRACKS).find(|&t| p.track_type[t] == track_type::MIDI));
     if drum_track.is_none() && !song.drums.is_empty() {
         bail!("the template has no Trigger16 track for the drums");
     }
@@ -274,15 +280,20 @@ pub fn build(template: &Project, song: &Song) -> Result<(Project, Report)> {
     if melody_track.is_none() && has_melody {
         bail!("the template has no MIDI track for the melody");
     }
+    let has_vocal = song.vocal.iter().any(|m| m.rows.iter().flatten().any(|c| *c != MelodyCell::Empty));
+    if vocal_track.is_none() && has_vocal {
+        bail!("the template has no second MIDI track for the vocal");
+    }
     let pitch_bend = song.melody.iter().any(|m| m.has_bend());
-    let rows = song.drums.len().max(song.bass.len()).max(song.melody.len());
+    let vocal_bend = song.vocal.iter().any(|m| m.has_bend());
+    let rows = song.drums.len().max(song.bass.len()).max(song.melody.len()).max(song.vocal.len());
     if rows > SONG_ROWS {
         bail!("the song needs {rows} song rows; the NerdSEQ has {SONG_ROWS}. Use longer patterns or the loop.");
     }
 
     let mut used: HashMap<(u8, Rows, u8), usize> = HashMap::new();
     let mut next = 0usize;
-    let mut counts = [0usize; 4];
+    let mut counts = [0usize; 5];
     let mut add = |p: &mut Project, ty: u8, rows: Rows, len: usize, kind: usize| -> Result<u8> {
         let len = len.clamp(1, ROWS) as u8;
         if let Some(&i) = used.get(&(ty, rows, len)) {
@@ -293,7 +304,7 @@ pub fn build(template: &Project, song: &Song) -> Result<(Project, Report)> {
         }
         let i = next;
         next += 1;
-        let label = ["DRUM", "BASS", "MELO", "MECV"][kind];
+        let label = ["DRUM", "BASS", "MELO", "MECV", "VOCL"][kind];
         p.patterns[i] = nrd::Pattern {
             name: nrd::pattern_name(&format!("{label}{:02X}", counts[kind])),
             length: len,
@@ -328,10 +339,25 @@ pub fn build(template: &Project, song: &Song) -> Result<(Project, Report)> {
             let i = add(&mut p, track_type::CV_GATE, bass_rows(&mono, &song.groove), m.steps(), 3)?;
             p.song[r][t] = i;
         }
+        if let (Some(t), Some(m)) = (vocal_track, song.vocal.get(r))
+            && has_vocal
+        {
+            let i = add(&mut p, track_type::MIDI, melody_rows(m, &song.groove, vocal_bend), m.steps(), 4)?;
+            p.song[r][t] = i;
+        }
     }
     let bpm = song.bpm.round().clamp(20.0, 500.0) as u16;
     p.set_bpm(bpm);
-    Ok((p, Report { drum_track, bass_track, melody_track, melody_cv_track, patterns: next, song_rows: rows, bpm }))
+    Ok((p, Report {
+        drum_track,
+        bass_track,
+        melody_track,
+        melody_cv_track,
+        vocal_track: vocal_track.filter(|_| has_vocal),
+        patterns: next,
+        song_rows: rows,
+        bpm,
+    }))
 }
 
 /// A NerdSEQ file name (8.3) made from the song name and the tempo:

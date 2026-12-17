@@ -315,6 +315,15 @@ pub fn transcribe_stems(stems: &Stems, name: &str) -> Result<Melody> {
     }
 }
 
+/// The lead vocal from the Demucs vocals stem, one note at a time.
+pub fn transcribe_vocals(stems: &Stems, name: &str) -> Result<Melody> {
+    let vocals = stems.mono_clip("vocals", name).ok_or_else(|| anyhow!("no vocals stem"))?;
+    Ok(transcribe(&vocals, true)?.lead())
+}
+
+/// Shortest note kept when a louder note cuts it short.
+const LEAD_MIN_LEN: f32 = 0.07;
+
 const LEVEL_FFT: usize = 4096;
 /// Velocity steps per dB below the loud notes.
 const VEL_PER_DB: f32 = 2.5;
@@ -642,6 +651,27 @@ impl MelodyPattern {
 const END_LAG_STEPS: f32 = 0.1;
 
 impl Melody {
+    /// One note at a time (a sung line): where notes overlap, the louder
+    /// note wins. A note that a louder one cuts short ends where it starts.
+    pub fn lead(&self) -> Melody {
+        let mut out: Vec<MelodyNote> = Vec::new();
+        for &n in &self.notes {
+            match out.last_mut() {
+                Some(last) if n.start < last.end => {
+                    if n.velocity > last.velocity {
+                        last.end = n.start;
+                        if last.end - last.start < LEAD_MIN_LEN {
+                            out.pop();
+                        }
+                        out.push(n);
+                    }
+                }
+                _ => out.push(n),
+            }
+        }
+        Melody { notes: out, ..self.clone() }
+    }
+
     /// Leave out low notes that are the bass line leaking into the other
     /// parts: the same note as the bass, or an octave above it, for most of
     /// the note's length.

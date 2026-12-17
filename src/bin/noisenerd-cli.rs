@@ -3,7 +3,7 @@
 //! `noisenerd-cli <audio file> --out <folder>` runs the full system as the
 //! GUI does with "Isolate parts" on (Demucs, then drums, bass, key and
 //! melody) and writes a NerdSEQ project (whole song, 2-bar patterns) and
-//! MIDI files for drums, bass and melody into the folder.
+//! MIDI files for drums, bass, melody and vocal into the folder.
 
 use std::path::PathBuf;
 
@@ -184,15 +184,22 @@ fn full(path: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
         None => melody::transcribe(&clip, false)?,
     }
     .without_bass(&line);
+    // The sung line from the vocals stem (only with isolated parts).
+    let vocal = match &stems {
+        Some(s) => melody::transcribe_vocals(s, &name)?,
+        None => melody::Melody::default(),
+    };
     let bass_grid = line.to_grid(t, d);
     let mel_grid = mel.to_grid(t, d);
+    let vocal_grid = vocal.to_grid(t, d);
     println!(
-        "{} bars, drum hits {}, bass notes {}, melody notes {} (bend points {})",
+        "{} bars, drum hits {}, bass notes {}, melody notes {} (bend points {}), vocal notes {}",
         d.bars(),
         d.hits.len(),
         bass_grid.notes.len(),
         mel_grid.notes.len(),
-        mel.bends.len()
+        mel.bends.len(),
+        vocal_grid.notes.len()
     );
     let groove = a.swing.as_ref().map(|s| nerdseq_groove(s, 6).steps).unwrap_or(vec![6, 6]);
     println!("groove: {:02X?}", groove);
@@ -236,6 +243,7 @@ fn full(path: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
         drums: (0..rows).map(|i| d.bar_range(i * 2, 2)).collect(),
         bass: (0..rows).map(|i| bass_grid.bar_range(i * 2, 2)).collect(),
         melody: (0..rows).map(|i| mel_grid.bar_range(i * 2, 2)).collect(),
+        vocal: (0..rows).map(|i| vocal_grid.bar_range(i * 2, 2)).collect(),
         bpm: t.bpm,
         groove,
         melody_cv_high: true,
@@ -245,11 +253,14 @@ fn full(path: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
     std::fs::write(&nrd, proj.to_bytes())?;
     println!("wrote {}: {}", nrd.display(), report.summary());
     let pos = d.beat_positions;
-    let files = [
+    let mut files = vec![
         ("drums", midi::drums_to_smf(&d.bar_range(0, d.bars()), t.bpm, &pos, "NoiseNerd drums")),
         ("bass", midi::bass_to_smf(&bass_grid.bar_range(0, bass_grid.bars), t.bpm, &pos, "NoiseNerd bass")),
         ("melody", midi::melody_to_smf(&mel_grid.bar_range(0, mel_grid.bars), t.bpm, &pos, "NoiseNerd melody")),
     ];
+    if !vocal_grid.notes.is_empty() {
+        files.push(("vocal", midi::vocal_to_smf(&vocal_grid.bar_range(0, vocal_grid.bars), t.bpm, &pos, "NoiseNerd vocal")));
+    }
     for (part, bytes) in files {
         let f = out.join(format!("{stem}-{part}.mid"));
         std::fs::write(&f, bytes)?;
